@@ -45,13 +45,24 @@ public enum XLSXReader {
         return SimpleXML.sharedStrings(in: try archive.data(for: "xl/sharedStrings.xml"))
     }
 
+    /// No styles part at all just means no cell in this workbook is styled as
+    /// a date -- not an error, the same way a missing shared-strings part
+    /// just means no shared strings.
+    static func readDateStyleIndices(_ archive: ZipArchive) -> Set<Int> {
+        guard archive.contains("xl/styles.xml"), let data = try? archive.data(for: "xl/styles.xml") else {
+            return []
+        }
+        return SimpleXML.dateStyleIndices(in: data)
+    }
+
     // MARK: - Sheet
 
     static func readSheet(
         _ archive: ZipArchive, path: String, sharedStrings: [String]
     ) throws -> [[String]] {
         let sheet = try archive.data(for: path)
-        return SimpleXML.sheetGrid(in: sheet, sharedStrings: sharedStrings)
+        let dateStyleIndices = readDateStyleIndices(archive)
+        return SimpleXML.sheetGrid(in: sheet, sharedStrings: sharedStrings, dateStyleIndices: dateStyleIndices)
     }
 
     /// "BD" -> 55. Cell references carry the column, so gaps stay aligned.
@@ -72,5 +83,25 @@ public enum XLSXReader {
             return String(Int64(number))
         }
         return text
+    }
+
+    /// Excel's day-number date system: day 1 is January 1, 1900, with day 60
+    /// standing in for a February 29, 1900 that never actually existed -- a
+    /// long-standing, deliberately preserved Excel bug. An epoch of December
+    /// 30, 1899 absorbs that bug for every date from March 1900 onward, which
+    /// covers anything this app would ever read; `nil` for a value too small
+    /// or otherwise malformed to be a real date.
+    static func excelSerialDateString(_ serial: Double) -> String? {
+        guard serial.isFinite, serial >= 1 else { return nil }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "UTC") ?? .current
+        guard let epoch = calendar.date(from: DateComponents(year: 1899, month: 12, day: 30)),
+              let date = calendar.date(byAdding: .day, value: Int(serial), to: epoch)
+        else { return nil }
+        let formatter = DateFormatter()
+        formatter.dateFormat = "M/d/yy"
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = calendar.timeZone
+        return formatter.string(from: date)
     }
 }

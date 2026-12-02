@@ -38,12 +38,110 @@ enum SimpleXML {
 
     /// The worksheet as a grid of strings, with blank rows and gaps preserved so
     /// row numbers still line up with what the user sees in Excel.
-    static func sheetGrid(in data: Data, sharedStrings: [String]) -> [[String]] {
-        let collector = SheetCollector(sharedStrings: sharedStrings)
+    ///
+    /// `dateStyleIndices` (cellXfs positions whose number format is a date --
+    /// see `dateStyleIndices(in:)`) tells a plain numeric cell styled that way
+    /// to come out as a formatted date instead of Excel's raw day-number, the
+    /// same thing visibly happening on screen when the file is open in Excel.
+    static func sheetGrid(
+        in data: Data, sharedStrings: [String], dateStyleIndices: Set<Int> = []
+    ) -> [[String]] {
+        let collector = SheetCollector(sharedStrings: sharedStrings, dateStyleIndices: dateStyleIndices)
         let parser = XMLParser(data: data)
         parser.delegate = collector
         parser.parse()
         return collector.grid
+    }
+
+    /// Which `cellXfs` positions (the "s" attribute on a `<c>` cell) format
+    /// their number as a date -- a built-in id (14-22, 45-47) or a custom
+    /// `<numFmt>` whose code looks like one.
+    static func dateStyleIndices(in stylesData: Data) -> Set<Int> {
+        let collector = StylesCollector()
+        let parser = XMLParser(data: stylesData)
+        parser.delegate = collector
+        parser.parse()
+        return collector.dateStyleIndices()
+    }
+}
+
+/// Built-in number format ids the OOXML spec reserves for a calendar date (14-
+/// 17) or a date with a time of day attached (22). Deliberately excludes the
+/// built-in *time-only* and elapsed-duration ids (18-21, 45-47): those
+/// serials are typically a fraction under 1 with no real date component, and
+/// running one through "Excel epoch + N days" would produce a nonsense date
+/// instead of the time or duration it actually represents.
+private let builtInDateNumFmtIds: Set<Int> = [14, 15, 16, 17, 22]
+
+private final class StylesCollector: NSObject, XMLParserDelegate {
+    /// numFmtId -> whether a workbook-defined custom format looks like a date.
+    private var customDateFormats: Set<Int> = []
+    /// Each `<xf>` under `<cellXfs>`, in document order -- that position is
+    /// exactly the style index a cell's "s" attribute references.
+    private var cellXfNumFmtIds: [Int] = []
+    private var insideCellXfs = false
+
+    func parser(
+        _ parser: XMLParser,
+        didStartElement elementName: String,
+        namespaceURI: String?,
+        qualifiedName: String?,
+        attributes: [String: String] = [:]
+    ) {
+        switch localName(elementName) {
+        case "cellXfs":
+            insideCellXfs = true
+        case "numFmt":
+            if let id = attributes["numFmtId"].flatMap(Int.init), let code = attributes["formatCode"],
+               Self.looksLikeADate(code) {
+                customDateFormats.insert(id)
+            }
+        case "xf" where insideCellXfs:
+            cellXfNumFmtIds.append(attributes["numFmtId"].flatMap(Int.init) ?? 0)
+        default:
+            break
+        }
+    }
+
+    func parser(
+        _ parser: XMLParser,
+        didEndElement elementName: String,
+        namespaceURI: String?,
+        qualifiedName: String?
+    ) {
+        if localName(elementName) == "cellXfs" { insideCellXfs = false }
+    }
+
+    func dateStyleIndices() -> Set<Int> {
+        var result: Set<Int> = []
+        for (index, numFmtId) in cellXfNumFmtIds.enumerated()
+        where builtInDateNumFmtIds.contains(numFmtId) || customDateFormats.contains(numFmtId) {
+            result.insert(index)
+        }
+        return result
+    }
+
+    /// A deliberately loose heuristic: strip quoted literals and bracketed
+    /// locale/color directives, then look for "y" (year) or "d" (day) -- the
+    /// tokens unique to a real calendar-date format. Checking for "m"/"h"/"s"
+    /// too would also catch a pure time-of-day or elapsed-duration format,
+    /// whose serial has no real date in it (see `builtInDateNumFmtIds`).
+    private static func looksLikeADate(_ code: String) -> Bool {
+        var cleaned = ""
+        var insideQuote = false
+        var insideBracket = false
+        for character in code {
+            if character == "\"" { insideQuote.toggle(); continue }
+            if character == "[" { insideBracket = true; continue }
+            if character == "]" { insideBracket = false; continue }
+            if insideQuote || insideBracket { continue }
+            cleaned.append(character)
+        }
+        let lowered = cleaned.lowercased()
+        guard !lowered.contains("%"), !lowered.contains("e+"), !lowered.contains("e-") else {
+            return false
+        }
+        return lowered.contains("y") || lowered.contains("d")
     }
 }
 
@@ -114,18 +212,21 @@ private final class SharedStringCollector: NSObject, XMLParserDelegate {
 
 private final class SheetCollector: NSObject, XMLParserDelegate {
     private let sharedStrings: [String]
+    private let dateStyleIndices: Set<Int>
     private(set) var grid: [[String]] = []
 
     private var row: [String] = []
     private var expectedRowNumber = 1
     private var cellIndex = 0
     private var cellType = ""
+    private var cellStyle: Int?
     private var value = ""
     private var insideValue = false
     private var insideInlineText = false
 
-    init(sharedStrings: [String]) {
+    init(sharedStrings: [String], dateStyleIndices: Set<Int> = []) {
         self.sharedStrings = sharedStrings
+        self.dateStyleIndices = dateStyleIndices
     }
 
     func parser(
@@ -147,6 +248,7 @@ private final class SheetCollector: NSObject, XMLParserDelegate {
             }
         case "c":
             cellType = attributes["t"] ?? ""
+            cellStyle = attributes["s"].flatMap(Int.init)
             value = ""
             cellIndex = attributes["r"].map(XLSXReader.columnIndex(fromReference:)) ?? row.count
         case "v":
@@ -196,6 +298,13 @@ private final class SheetCollector: NSObject, XMLParserDelegate {
         case "b":
             return value == "1" ? "TRUE" : "FALSE"
         default:
+            // A plain number is Excel's actual storage for a date -- "styled
+            // to look like a date" is the only way to tell them apart, since
+            // the XML itself carries no date type of its own.
+            if let cellStyle, dateStyleIndices.contains(cellStyle), let serial = Double(value),
+               let dateString = XLSXReader.excelSerialDateString(serial) {
+                return dateString
+            }
             return XLSXReader.formatNumber(value)
         }
     }

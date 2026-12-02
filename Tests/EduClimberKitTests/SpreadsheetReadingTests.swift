@@ -143,6 +143,96 @@ final class SpreadsheetReadingTests: XCTestCase {
             "decompressed sheet XML should be readable")
     }
 
+    // MARK: - Date-styled numeric cells
+
+    /// A date-styled export built the same way a real one reported this bug:
+    /// "Date Completed" (built-in numFmtId 14) and a custom "yyyy-mm-dd"
+    /// style both resolve to the same real date; a cell with no style at all
+    /// is left as a plain number even in that same column, and a custom
+    /// *non*-date format (a percentage) is never mistaken for one either.
+    var dateStyledFixtureURL: URL {
+        URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("Fixtures/date_styled_export.xlsx")
+    }
+
+    func testReadsADateStyledXLSXFixture() throws {
+        let table = try XLSXReader.read(contentsOf: dateStyledFixtureURL)
+        XCTAssertEqual(table.value(table.rows[0], "Date Completed"), "10/27/26")
+        XCTAssertEqual(table.value(table.rows[0], "Custom Date"), "10/27/26")
+        XCTAssertEqual(
+            table.value(table.rows[0], "Percent (not a date)"), "0.835",
+            "a custom non-date format must not be swept up with the date ones")
+        XCTAssertEqual(
+            table.value(table.rows[1], "Date Completed"), "89",
+            "an unstyled numeric cell is a plain number even in a column that's a date elsewhere")
+    }
+
+    func testExcelSerialDateStringConvertsKnownSerials() {
+        // 2026-10-27, 2026-10-29, 2026-11-20 -- cross-checked against Python's
+        // `datetime.date(1899, 12, 30) + timedelta(days=serial)`.
+        XCTAssertEqual(XLSXReader.excelSerialDateString(46322), "10/27/26")
+        XCTAssertEqual(XLSXReader.excelSerialDateString(46324), "10/29/26")
+        XCTAssertEqual(XLSXReader.excelSerialDateString(46346), "11/20/26")
+    }
+
+    func testExcelSerialDateStringRejectsNonsenseValues() {
+        XCTAssertNil(XLSXReader.excelSerialDateString(0))
+        XCTAssertNil(XLSXReader.excelSerialDateString(-5))
+        XCTAssertNil(XLSXReader.excelSerialDateString(.nan))
+        XCTAssertNil(XLSXReader.excelSerialDateString(.infinity))
+    }
+
+    func testDateStyleIndicesRecognizesABuiltInDateFormat() {
+        let styles = """
+            <?xml version="1.0"?>
+            <styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+            <cellXfs count="2">
+            <xf numFmtId="0"/>
+            <xf numFmtId="14"/>
+            </cellXfs>
+            </styleSheet>
+            """
+        let indices = SimpleXML.dateStyleIndices(in: Data(styles.utf8))
+        XCTAssertEqual(indices, [1])
+    }
+
+    func testDateStyleIndicesRecognizesACustomDateFormatButNotAPercentage() {
+        let styles = """
+            <?xml version="1.0"?>
+            <styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+            <numFmts count="2">
+            <numFmt numFmtId="165" formatCode="yyyy-mm-dd"/>
+            <numFmt numFmtId="166" formatCode="0.00%"/>
+            </numFmts>
+            <cellXfs count="3">
+            <xf numFmtId="0"/>
+            <xf numFmtId="165"/>
+            <xf numFmtId="166"/>
+            </cellXfs>
+            </styleSheet>
+            """
+        let indices = SimpleXML.dateStyleIndices(in: Data(styles.utf8))
+        XCTAssertEqual(indices, [1])
+    }
+
+    /// A pure time-of-day format (built-in id 20, "h:mm") has no real date in
+    /// its serial -- running it through the date epoch would produce a
+    /// nonsense date, so it's deliberately excluded.
+    func testDateStyleIndicesExcludesPureTimeFormats() {
+        let styles = """
+            <?xml version="1.0"?>
+            <styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+            <cellXfs count="2">
+            <xf numFmtId="0"/>
+            <xf numFmtId="20"/>
+            </cellXfs>
+            </styleSheet>
+            """
+        XCTAssertEqual(SimpleXML.dateStyleIndices(in: Data(styles.utf8)), [])
+    }
+
     /// The file has to exist to be sniffed -- an extension alone decides nothing
     /// now, so a missing file reports exactly that. What each real format does is
     /// covered in ExcelFormatTests.
