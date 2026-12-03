@@ -129,7 +129,7 @@ final class EurekaMathConverterTests: XCTestCase {
         let resolved = result.resolvingReviewRows(approved: [])
         XCTAssertTrue(resolved.reviewRows.isEmpty)
         XCTAssertTrue(resolved.rows.isEmpty)
-        let followUp = try XCTUnwrap(resolved.followUpReport)
+        let followUp = try XCTUnwrap(resolved.secondaryFollowUpReport)
         XCTAssertEqual(followUp.title, "Rows Needing Review")
         XCTAssertEqual(followUp.rows.count, 1)
         XCTAssertEqual(followUp.rows.first?["Student ID"], "20212318")

@@ -536,4 +536,176 @@ final class FormativeConverterTests: XCTestCase {
         XCTAssertEqual(
             converter.duplicatePickerColumns, ["Class", "Teacher name", "Timestamp", "Total score (%)"])
     }
+
+    // MARK: - The newer export shape (studentIdentifier is the real Student ID)
+
+    let newFormatHeader = "org,teacherFirstName,teacherLastName,sectionTitle,studentFirstName,"
+        + "studentLastName,studentIdentifier,formativeId,formativeTitle,minAnsweredAt,maxAnsweredAt,"
+        + "submittedAt,gradeGrouping,points,possiblePoints,percentScore,scoreThreshold\n"
+
+    func writeNewFormatCSV(_ body: String, name: String = "formative_new.csv") throws -> URL {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        let file = url.appendingPathComponent(name)
+        try (newFormatHeader + body).write(to: file, atomically: true, encoding: .utf8)
+        return file
+    }
+
+    // A real "Fully Graded" row from the newer export -- has a submission
+    // timestamp and a real score.
+    let fullyGradedRow = "Katherine Edwards Middle,Andrea,St. John,ELA and Social Studies - St. John,"
+        + "Agustin,Hernandez Zepeda,20221371,5fad979cc1c3e83b01555322,Cells UNIT Test,"
+        + "2026-11-16T21:30:00.000Z,2026-11-16T21:41:08.330Z,2026-11-16T21:41:08.330Z,Fully Graded,"
+        + "11,30,36.67,Basic\n"
+
+    // Never started -- no timestamp at all, and no score either.
+    let notStartedRow = "Katherine Edwards Middle,Andrea,St. John,ELA and Social Studies - St. John,"
+        + "Delylah,Mancera,20221372,5fad979cc1c3e83b01555322,Cells UNIT Test,,,,Not Started,,30,,\n"
+
+    // "Not Submitted" -- a real score already, but still no submittedAt.
+    let notSubmittedButScoredRow = "Katherine Edwards Middle,Andrea,St. John,"
+        + "ELA and Social Studies - St. John,Jordan,Smith,20221373,5fad979cc1c3e83b01555322,"
+        + "Cells UNIT Test,2026-11-16T21:30:00.000Z,2026-11-16T21:41:08.330Z,,Not Submitted,"
+        + "15,30,50,Proficient\n"
+
+    func writeIDRosterCSV(_ rows: [(id: String, grade: String)]) throws -> URL {
+        try writeRosterCSV(rows.map { (email: "unused-\($0.id)@whittiercity.net", id: $0.id, grade: $0.grade) })
+    }
+
+    func testNewFormatUsesStudentIdentifierDirectlyAsStudentID() throws {
+        let roster = try writeIDRosterCSV([(id: "20221371", grade: "6")])
+        let url = try writeNewFormatCSV(fullyGradedRow)
+        let result = try convert(url, answers: answers(rosterPath: roster.path))
+        XCTAssertTrue(result.isClean, "\(result.errors.map(\.description))")
+        XCTAssertEqual(result.rows.first, [
+            "Assessment Group": "Social Studies Benchmarks",
+            "Assessment Name": "Benchmark 1: Origins of Civilization",
+            "Assessment Window": "Test 1",
+            "School Year": "2026-2027",
+            "Student ID": "20221371",
+            "Student First Name": "Agustin",
+            "Student Middle Initial": "",
+            "Student Last Name": "Hernandez Zepeda",
+            "Date of Birth": "",
+            "Student Grade Level": "6",
+            "Score": "37",
+        ])
+    }
+
+    func testNewFormatFallsBackToTheSharedStudentRosterByID() throws {
+        let rosterStoreURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+            .appendingPathComponent("student_roster.csv")
+        try StudentRosterStore.save(
+            [StudentRosterEntry(studentID: "20221371", grade: "6")], to: rosterStoreURL)
+        let converterWithRoster = FormativeConverter(
+            matchStoreURL: FileManager.default.temporaryDirectory
+                .appendingPathComponent(UUID().uuidString, isDirectory: true)
+                .appendingPathComponent("formative_id_matches.csv"),
+            rosterStoreURL: rosterStoreURL)
+
+        let emptyRoster = try writeIDRosterCSV([])
+        let url = try writeNewFormatCSV(fullyGradedRow)
+        let result = try convert(
+            url, answers: answers(rosterPath: emptyRoster.path), using: converterWithRoster)
+        XCTAssertTrue(result.isClean, "\(result.errors.map(\.description))")
+        XCTAssertEqual(result.rows.first?["Student Grade Level"], "6")
+    }
+
+    func testNewFormatMissingGradeIsFlagged() throws {
+        let emptyRoster = try writeIDRosterCSV([])
+        let url = try writeNewFormatCSV(fullyGradedRow)
+        let result = try convert(url, answers: answers(rosterPath: emptyRoster.path))
+        XCTAssertTrue(
+            result.errors.contains {
+                $0.message.contains("No Grade on file in the roster file or Student Roster")
+            },
+            "\(result.errors.map(\.message))")
+    }
+
+    func testNewFormatNotStartedIsFlaggedAndCollectedIntoTheFollowUpReport() throws {
+        let roster = try writeIDRosterCSV([(id: "20221372", grade: "6")])
+        let url = try writeNewFormatCSV(notStartedRow)
+        let result = try convert(url, answers: answers(rosterPath: roster.path))
+        XCTAssertTrue(result.rows.isEmpty)
+        XCTAssertTrue(
+            result.errors.contains { $0.message.contains("has not yet submitted") },
+            "\(result.errors.map(\.message))")
+        let followUp = try XCTUnwrap(result.followUpReport)
+        XCTAssertEqual(followUp.title, "Not Yet Submitted")
+        XCTAssertEqual(followUp.rows.first?["Student Name"], "Mancera, Delylah")
+    }
+
+    func testNewFormatNotSubmittedButScoredBecomesAReviewRowRatherThanAnError() throws {
+        let roster = try writeIDRosterCSV([(id: "20221373", grade: "7")])
+        let url = try writeNewFormatCSV(notSubmittedButScoredRow)
+        let result = try convert(url, answers: answers(rosterPath: roster.path))
+        XCTAssertTrue(result.isClean, "a provisional score is not a blocking error")
+        XCTAssertTrue(result.rows.isEmpty, "not exported until approved")
+        XCTAssertEqual(result.reviewRows.count, 1)
+        XCTAssertEqual(result.reviewRows.first?.label, "Smith, Jordan")
+        XCTAssertEqual(result.reviewRows.first?.output["Student ID"], "20221373")
+        XCTAssertEqual(result.reviewRows.first?.output["Score"], "50")
+    }
+
+    func testApprovingANewFormatReviewRowAddsItToTheExportedRows() throws {
+        let roster = try writeIDRosterCSV([(id: "20221373", grade: "7")])
+        let url = try writeNewFormatCSV(notSubmittedButScoredRow)
+        let result = try convert(url, answers: answers(rosterPath: roster.path))
+        let rowNumber = try XCTUnwrap(result.reviewRows.first?.rowNumber)
+
+        let resolved = result.resolvingReviewRows(approved: [rowNumber])
+        XCTAssertTrue(resolved.reviewRows.isEmpty)
+        XCTAssertEqual(resolved.rows.count, 1)
+        XCTAssertEqual(resolved.rows.first?["Student ID"], "20221373")
+        XCTAssertNil(resolved.secondaryFollowUpReport)
+    }
+
+    func testDenyingANewFormatReviewRowGoesToTheSecondaryFollowUpReportNotTheMainOne() throws {
+        let roster = try writeIDRosterCSV([(id: "20221373", grade: "7")])
+        let url = try writeNewFormatCSV(notSubmittedButScoredRow)
+        let result = try convert(url, answers: answers(rosterPath: roster.path))
+
+        let resolved = result.resolvingReviewRows(approved: [])
+        XCTAssertTrue(resolved.rows.isEmpty)
+        // A "Not Yet Submitted" follow-up report (for genuinely-never-started
+        // students) must not be clobbered by the denied-review-row report --
+        // this file has no never-started students, so it should stay nil.
+        XCTAssertNil(resolved.followUpReport)
+        let secondary = try XCTUnwrap(resolved.secondaryFollowUpReport)
+        XCTAssertEqual(secondary.title, "Rows Needing Review")
+        XCTAssertEqual(secondary.rows.first?["Student ID"], "20221373")
+    }
+
+    func testBothTheNotYetSubmittedAndReviewRowFollowUpReportsCanCoexist() throws {
+        let roster = try writeIDRosterCSV([(id: "20221372", grade: "6"), (id: "20221373", grade: "7")])
+        let url = try writeNewFormatCSV(notStartedRow + notSubmittedButScoredRow)
+        let result = try convert(url, answers: answers(rosterPath: roster.path))
+        let resolved = result.resolvingReviewRows(approved: [])
+        let notYetSubmitted = try XCTUnwrap(resolved.followUpReport)
+        XCTAssertEqual(notYetSubmitted.title, "Not Yet Submitted")
+        let needsReview = try XCTUnwrap(resolved.secondaryFollowUpReport)
+        XCTAssertEqual(needsReview.title, "Rows Needing Review")
+    }
+
+    func testNewFormatNameFallsBackToFormativesOwnWhenNoRosterHasOne() throws {
+        let roster = try writeIDRosterCSV([(id: "20221371", grade: "6")])
+        let url = try writeNewFormatCSV(fullyGradedRow)
+        let result = try convert(url, answers: answers(rosterPath: roster.path))
+        XCTAssertEqual(result.rows.first?["Student First Name"], "Agustin")
+        XCTAssertEqual(result.rows.first?["Student Last Name"], "Hernandez Zepeda")
+    }
+
+    /// A roster built only for the older export shape (no real Student ID
+    /// matching this file at all) still leaves a clear "not found" problem,
+    /// not a crash or a silently wrong row.
+    func testNewFormatStudentIDNotInRosterOrSharedRosterIsFlagged() throws {
+        let roster = try writeIDRosterCSV([(id: "99999999", grade: "6")])
+        let url = try writeNewFormatCSV(fullyGradedRow)
+        let result = try convert(url, answers: answers(rosterPath: roster.path))
+        XCTAssertTrue(
+            result.errors.contains { $0.message.contains("No Grade on file") },
+            "\(result.errors.map(\.message))")
+    }
 }

@@ -576,6 +576,12 @@ final class MainWindowController: NSWindowController, NSTextFieldDelegate {
                 message += "\n\n\(followUp.rows.count) \(followUp.title.lowercased()) — see "
                     + followUpURL.lastPathComponent
             }
+            if let secondary = result.secondaryFollowUpReport, !secondary.rows.isEmpty {
+                let secondaryURL = Pipeline.followUpReportURL(for: secondary, besideMain: url)
+                try Pipeline.saveFollowUpReport(secondary, to: secondaryURL)
+                message += "\n\n\(secondary.rows.count) \(secondary.title.lowercased()) — see "
+                    + secondaryURL.lastPathComponent
+            }
             setStatus(message)
             showAlert(message, style: .informational)
         } catch {

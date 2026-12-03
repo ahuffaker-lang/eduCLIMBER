@@ -158,11 +158,16 @@ public struct ConversionResult {
     /// A converter-specific report worth saving as its own file alongside the
     /// main export. `nil` when a converter has nothing like this (the default).
     public var followUpReport: FollowUpReport?
+    /// Denied `reviewRows`, written out by `resolvingReviewRows(approved:)`.
+    /// Kept separate from `followUpReport` so a converter that already builds
+    /// its own follow-up report (e.g. Formative's "Not Yet Submitted" list)
+    /// doesn't have it silently replaced by this one.
+    public var secondaryFollowUpReport: FollowUpReport?
 
     public init(
         columns: [String], rows: [[String: String]] = [],
         errors: [RowError] = [], notices: [RowError] = [], reviewRows: [ReviewRow] = [],
-        followUpReport: FollowUpReport? = nil
+        followUpReport: FollowUpReport? = nil, secondaryFollowUpReport: FollowUpReport? = nil
     ) {
         self.columns = columns
         self.rows = rows
@@ -170,6 +175,7 @@ public struct ConversionResult {
         self.notices = notices
         self.reviewRows = reviewRows
         self.followUpReport = followUpReport
+        self.secondaryFollowUpReport = secondaryFollowUpReport
     }
 
     public var isClean: Bool { errors.isEmpty }
@@ -179,7 +185,8 @@ public struct ConversionResult {
 
     /// Applies the user's approve/deny decision from the review window:
     /// approved rows join `rows` for export, the rest are written to
-    /// `followUpReport` instead of being silently dropped. `reviewRows` is
+    /// `secondaryFollowUpReport` instead of being silently dropped (kept
+    /// separate from `followUpReport` -- see that property). `reviewRows` is
     /// left empty afterward -- this consumes the decision, so calling it a
     /// second time (e.g. by mistake, on a result with no review rows left)
     /// is a harmless no-op.
@@ -195,7 +202,7 @@ public struct ConversionResult {
             }
         }
         if !deniedRows.isEmpty {
-            result.followUpReport = FollowUpReport(
+            result.secondaryFollowUpReport = FollowUpReport(
                 title: "Rows Needing Review", columns: result.columns, rows: deniedRows)
         }
         result.reviewRows = []
