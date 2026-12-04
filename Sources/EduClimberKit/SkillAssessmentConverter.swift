@@ -46,7 +46,10 @@ public struct SkillAssessmentConverter: AssessmentConverter {
                 placeholder: "2026-2027", defaultValue: EurekaMathConverter.currentSchoolYear()),
             PromptField(
                 key: "aeries_file", label: "Aeries Grade/School File", kind: .file,
-                help: "A 3-column export: Student ID, Grade, and School (Aeries codes)."),
+                help: "A 3-column export: Student ID, Grade, and School (Aeries codes). "
+                + "Grades change as students are promoted or transferred, so pull a fresh one "
+                + "periodically rather than reusing the same file all year.",
+                remindIfStaleAfterDays: 30),
         ]
     }
 

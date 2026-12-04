@@ -321,4 +321,19 @@ final class SkillAssessmentConverterTests: XCTestCase {
             "Score Detail 3 Correct Letters",
         ])
     }
+
+    /// Grades drift all year as students are promoted or transferred, so the
+    /// app nudges the user to grab a fresh Aeries pull rather than silently
+    /// reusing a months-old one -- see `PromptField.remindIfStaleAfterDays`.
+    func testAeriesFilePromptAsksToBeRefreshedMonthly() {
+        let prompt = converter.prompts.first { $0.key == "aeries_file" }
+        XCTAssertEqual(prompt?.remindIfStaleAfterDays, 30)
+    }
+
+    func testOtherPromptsHaveNoStaleReminderByDefault() {
+        for prompt in converter.prompts where prompt.key != "aeries_file" {
+            XCTAssertNil(
+                prompt.remindIfStaleAfterDays, "\(prompt.key) shouldn't have a stale reminder")
+        }
+    }
 }

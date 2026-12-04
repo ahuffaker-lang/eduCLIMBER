@@ -226,7 +226,48 @@ final class MainWindowController: NSWindowController, NSTextFieldDelegate {
             row.orientation = .horizontal
             row.spacing = 8
             promptStack.addArrangedSubview(row)
+
+            if case .file = prompt.kind, prompt.remindIfStaleAfterDays != nil {
+                remindIfFilePromptIsStale(prompt)
+            }
         }
+    }
+
+    /// Nudges the user once a stale-prone `.file` prompt (e.g. an Aeries
+    /// grade/school pull that drifts all year) hasn't been re-chosen in a
+    /// while -- see `PromptField.remindIfStaleAfterDays`. Fires at most once
+    /// per calendar day per prompt, so switching back to this converter
+    /// repeatedly in one sitting doesn't re-show the same alert; picking a
+    /// fresh file resets the clock naturally, since that's exactly what
+    /// updates the "chosen" date this checks against.
+    private func remindIfFilePromptIsStale(_ prompt: PromptField) {
+        guard let staleAfterDays = prompt.remindIfStaleAfterDays else { return }
+        let chosenKey = promptFileDateDefaultsKey(prompt.key)
+        guard let chosenDate = UserDefaults.standard.object(forKey: chosenKey) as? Date else {
+            // Never chosen (or chosen before this feature existed) -- nothing
+            // to measure staleness against yet.
+            return
+        }
+        let daysSinceChosen = Calendar.current.dateComponents(
+            [.day], from: chosenDate, to: Date()).day ?? 0
+        guard daysSinceChosen >= staleAfterDays else { return }
+
+        let lastAlertedKey = "promptFileStaleAlertShown.\(converter.key).\(prompt.key)"
+        let dayFormatter = DateFormatter()
+        dayFormatter.dateFormat = "yyyy-MM-dd"
+        let today = dayFormatter.string(from: Date())
+        guard UserDefaults.standard.string(forKey: lastAlertedKey) != today else { return }
+        UserDefaults.standard.set(today, forKey: lastAlertedKey)
+
+        let fileName = UserDefaults.standard.string(forKey: promptFileDefaultsKey(prompt.key))
+            .map { URL(fileURLWithPath: $0).lastPathComponent } ?? "this file"
+        let alert = NSAlert()
+        alert.messageText = "\(prompt.label) may be out of date"
+        alert.informativeText =
+            "\(fileName) was chosen \(daysSinceChosen) days ago. Consider pulling a fresh "
+            + "export before converting -- grades and school assignments drift over time."
+        alert.addButton(withTitle: "OK")
+        alert.runModal()
     }
 
     /// The button beside a `.file` prompt's field; `identifier` carries which
@@ -245,6 +286,7 @@ final class MainWindowController: NSWindowController, NSTextFieldDelegate {
         guard panel.runModal() == .OK, let url = panel.url else { return }
         field.stringValue = url.path
         UserDefaults.standard.set(url.path, forKey: promptFileDefaultsKey(key))
+        UserDefaults.standard.set(Date(), forKey: promptFileDateDefaultsKey(key))
         promptChanged()
     }
 
@@ -253,6 +295,13 @@ final class MainWindowController: NSWindowController, NSTextFieldDelegate {
     /// prompt on some future converter wouldn't collide with this one.
     private func promptFileDefaultsKey(_ promptKey: String) -> String {
         "promptFile.\(converter.key).\(promptKey)"
+    }
+
+    /// When that same file was last chosen -- used only to nudge the user
+    /// about a prompt that goes stale on a schedule; see
+    /// `PromptField.remindIfStaleAfterDays`.
+    private func promptFileDateDefaultsKey(_ promptKey: String) -> String {
+        "promptFileDate.\(converter.key).\(promptKey)"
     }
 
     /// The naming pattern is remembered per assessment, so it survives quitting.

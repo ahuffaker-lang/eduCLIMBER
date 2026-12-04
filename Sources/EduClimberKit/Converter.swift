@@ -26,10 +26,17 @@ public struct PromptField {
     /// column some tag upload formats don't use at all. Leaving it blank is
     /// then not a problem; everything else still has to be filled in.
     public let isRequired: Bool
+    /// For a `.file` prompt whose file goes stale on its own schedule (e.g.
+    /// an Aeries grade/school pull that drifts as students are promoted or
+    /// transferred) -- how many days after it was last chosen the app
+    /// should nudge the user to grab a fresh one. `nil` for a file with no
+    /// such schedule (a roster that's fixed up in place and doesn't go
+    /// stale the same way).
+    public let remindIfStaleAfterDays: Int?
 
     public init(
         key: String, label: String, kind: Kind, help: String = "", placeholder: String = "",
-        defaultValue: String? = nil, isRequired: Bool = true
+        defaultValue: String? = nil, isRequired: Bool = true, remindIfStaleAfterDays: Int? = nil
     ) {
         self.key = key
         self.label = label
@@ -38,6 +45,7 @@ public struct PromptField {
         self.placeholder = placeholder
         self.defaultValue = defaultValue
         self.isRequired = isRequired
+        self.remindIfStaleAfterDays = remindIfStaleAfterDays
     }
 
     public var choices: [String] {
