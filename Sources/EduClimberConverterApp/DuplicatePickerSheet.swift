@@ -19,7 +19,8 @@ final class DuplicatePickerSheet: NSWindowController {
         displayColumns: [String], converter: AssessmentConverter
     ) -> [Int]? {
         let sheet = DuplicatePickerSheet(
-            table: table, groups: groups, displayColumns: displayColumns, converter: converter)
+            table: table, groups: groups, displayColumns: displayColumns, converter: converter,
+            screen: parent.screen)
         guard let window = sheet.window else { return nil }
         parent.beginSheet(window, completionHandler: nil)
         NSApp.runModal(for: window)
@@ -29,15 +30,35 @@ final class DuplicatePickerSheet: NSWindowController {
         return sheet.popUps.map(\.indexOfSelectedItem)
     }
 
-    init(table: Table, groups: [[Int]], displayColumns: [String], converter: AssessmentConverter) {
+    init(
+        table: Table, groups: [[Int]], displayColumns: [String], converter: AssessmentConverter,
+        screen: NSScreen?
+    ) {
         self.table = table
         self.groups = groups
         self.displayColumns = displayColumns
         self.converter = converter
+
+        // A real district file surfaced 31 duplicate groups in one sheet --
+        // with every group's row laid out directly (no scrolling) and a
+        // fixed, non-resizable window, Auto Layout grew the window to fit
+        // all of them, past the bottom of the screen, with the Cancel/Use
+        // These buttons unreachable and no way to resize down to them. The
+        // row grid now lives in its own scroll view (bounded to what the
+        // screen can actually show) and the window itself is resizable, so
+        // neither problem can recur regardless of how many groups there are.
+        let visibleHeight = (screen ?? NSScreen.main)?.visibleFrame.height ?? 800
+        let maxWindowHeight = max(300, visibleHeight - 80)
+        let chromeHeight: CGFloat = 170  // headline + button row + margins/spacing
+        let rowHeight: CGFloat = 36  // one grid row (a popup button) + row spacing
+        let wantedHeight = chromeHeight + CGFloat(groups.count) * rowHeight
+        let windowHeight = min(max(wantedHeight, 300), maxWindowHeight)
+
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 660, height: 360),
-            styleMask: [.titled], backing: .buffered, defer: false)
+            contentRect: NSRect(x: 0, y: 0, width: 660, height: windowHeight),
+            styleMask: [.titled, .resizable], backing: .buffered, defer: false)
         window.title = "Resolve Duplicate Submissions"
+        window.minSize = NSSize(width: 500, height: 300)
         super.init(window: window)
         window.contentView = makeContentView()
     }
@@ -68,6 +89,21 @@ final class DuplicatePickerSheet: NSWindowController {
             grid.addRow(with: [nameLabel, popUp])
         }
 
+        // However many groups there are, this scrolls instead of forcing the
+        // window to grow to fit all of them -- see the comment in `init`.
+        let scrollView = NSScrollView()
+        scrollView.translatesAutoresizingMaskIntoConstraints = false
+        scrollView.hasVerticalScroller = true
+        scrollView.autohidesScrollers = true
+        scrollView.borderType = .noBorder
+        scrollView.drawsBackground = false
+        scrollView.documentView = grid
+        NSLayoutConstraint.activate([
+            grid.leadingAnchor.constraint(equalTo: scrollView.contentView.leadingAnchor),
+            grid.trailingAnchor.constraint(equalTo: scrollView.contentView.trailingAnchor),
+            grid.topAnchor.constraint(equalTo: scrollView.contentView.topAnchor),
+        ])
+
         let cancelButton = NSButton(title: "Cancel", target: self, action: #selector(cancel))
         cancelButton.bezelStyle = .rounded
         cancelButton.keyEquivalent = "\u{1b}"
@@ -79,7 +115,7 @@ final class DuplicatePickerSheet: NSWindowController {
         buttonRow.orientation = .horizontal
         buttonRow.spacing = 8
 
-        let column = NSStackView(views: [headline, grid, buttonRow])
+        let column = NSStackView(views: [headline, scrollView, buttonRow])
         column.orientation = .vertical
         column.alignment = .leading
         column.spacing = 16
@@ -93,6 +129,7 @@ final class DuplicatePickerSheet: NSWindowController {
             column.topAnchor.constraint(equalTo: root.topAnchor, constant: 20),
             column.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -20),
             headline.widthAnchor.constraint(equalTo: column.widthAnchor),
+            scrollView.widthAnchor.constraint(equalTo: column.widthAnchor),
             buttonRow.widthAnchor.constraint(equalTo: column.widthAnchor),
         ])
         return root
