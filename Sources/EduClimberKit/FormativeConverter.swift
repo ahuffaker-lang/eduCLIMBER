@@ -86,8 +86,9 @@ public struct FormativeConverter: AssessmentConverter {
                 help: "e.g. Benchmark 1: Origins of Civilization.",
                 placeholder: "Benchmark 1: Origins of Civilization"),
             PromptField(
-                key: "assessment_window", label: "Assessment Window",
-                kind: .choice(["Test 1", "Test 2", "Test 3"])),
+                key: "assessment_window", label: "Assessment Window", kind: .text(pattern: ".*"),
+                help: "e.g. Test 1, Admin 1, Fall, or Yearly if the assessment has no window.",
+                placeholder: "Test 1"),
             PromptField(
                 key: "school_year", label: "School Year",
                 kind: .text(pattern: RunningRecordsConverter.schoolYearPattern),

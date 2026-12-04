@@ -466,9 +466,12 @@ final class FormativeConverterTests: XCTestCase {
         ])
     }
 
-    func testAssessmentWindowIsAFixedChoice() {
+    /// Not every district's Formative benchmark uses "Test 1/2/3" -- this is
+    /// free text, like Assessment Group, rather than a fixed set of choices.
+    func testAssessmentWindowIsFreeText() {
         let prompt = converter.prompts.first { $0.key == "assessment_window" }
-        XCTAssertEqual(prompt?.choices, ["Test 1", "Test 2", "Test 3"])
+        XCTAssertEqual(prompt?.choices, [])
+        XCTAssertNil(prompt?.validate("Fall Benchmark"))
     }
 
     func testDisplayNameIsFormative() {
